@@ -61,7 +61,7 @@ CREATE TABLE unit (
   intake_at timestamptz,
   retired_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
-  CHECK ((verification <> 'physically_inspected') OR intake_at IS NOT NULL)
+  CHECK (verification <> 'physically_inspected' OR condition_grade IS NOT NULL)
 );
 CREATE TABLE custody_event (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -120,7 +120,7 @@ CREATE TABLE listing_media (
 );
 
 -- Claims on one unit share one timeline. Sales occupy the interval to infinity.
--- Capacity buffers belong in blocked_period; all writes use a serializable transaction
+-- Sale holds use kind='sale' and an open-ended interval from creation; rental holds\n-- use kind='rental'. state='held' records a provisional commitment. Expired holds\n-- remain blocking until an expiry worker transitions them; hold creation expires\n-- stale claims synchronously under the same Unit lock before insert.\n-- Capacity buffers belong in blocked_period; all writes use a serializable transaction
 -- or unit row lock, then insert and return the canonical reservation response.
 CREATE TABLE commitment (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -138,11 +138,11 @@ CREATE TABLE commitment (
   CHECK (lower_inc(blocked_period) AND NOT upper_inc(blocked_period)),
   CHECK ((kind <> 'hold') OR (state <> 'held') OR expires_at IS NOT NULL),
   CHECK ((kind <> 'sale') OR upper_inf(blocked_period)),
-  UNIQUE(idempotency_key)
+  UNIQUE(buyer_id,idempotency_key)
 );
 ALTER TABLE commitment ADD CONSTRAINT no_overlap_active_unit_claims
   EXCLUDE USING gist (unit_id WITH =, blocked_period WITH &&)
-  WHERE (state IN ('held','confirmed','in_fulfillment'));
+  WHERE (state IN ('held','confirmed','in_fulfillment') OR (kind='sale' AND state='completed'));
 CREATE INDEX commitment_expiry_idx ON commitment(expires_at) WHERE state='held';
 CREATE TABLE fulfillment_event (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -177,8 +177,7 @@ CREATE TABLE ledger_account (
   kind ledger_account_kind NOT NULL,
   currency char(3) NOT NULL,
   code text NOT NULL,
-  UNIQUE(owner_kind,owner_id,currency,code)
-);
+  UNIQUE(owner_kind,owner_id,currency,code),\n  UNIQUE(id,currency)\n);
 CREATE TABLE journal_entry (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   source_kind text NOT NULL,
@@ -191,16 +190,14 @@ CREATE TABLE journal_entry (
 CREATE TABLE journal_posting (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   entry_id uuid NOT NULL REFERENCES journal_entry(id),
-  account_id uuid NOT NULL REFERENCES ledger_account(id),
+  account_id uuid NOT NULL,
   amount_minor bigint NOT NULL CHECK (amount_minor <> 0),
-  currency char(3) NOT NULL
-);
--- A transaction-scoped deferred trigger must enforce SUM(amount_minor)=0 for each
+  currency char(3) NOT NULL,\n  FOREIGN KEY(account_id,currency) REFERENCES ledger_account(id,currency)\n);\n-- A transaction-scoped deferred trigger must enforce SUM(amount_minor)=0 for each
 -- journal_entry and currency, plus posting currency = account currency. Revoke
 -- direct INSERT/UPDATE/DELETE on ledger tables from application roles; expose
 -- only a SECURITY DEFINER post_journal() function that validates >=2 postings,
 -- balance, account currency, idempotency and reversal references atomically.
--- A posting is immutable after commit. Corrections are reversing entries.
+-- A posting is immutable after commit. Corrections are reversing entries.\nCREATE OR REPLACE FUNCTION validate_journal_entry() RETURNS trigger LANGUAGE plpgsql AS $\nDECLARE entry_id_to_check uuid; posting_count integer; net bigint;\nBEGIN\n  entry_id_to_check := COALESCE(NEW.entry_id, OLD.entry_id);\n  SELECT count(*), COALESCE(sum(amount_minor),0) INTO posting_count,net\n  FROM journal_posting WHERE entry_id=entry_id_to_check;\n  IF posting_count < 2 OR net <> 0 THEN\n    RAISE EXCEPTION 'journal entry % must have at least two balanced postings', entry_id_to_check;\n  END IF;\n  RETURN NULL;\nEND $;\nCREATE CONSTRAINT TRIGGER journal_balance_after_write\n  AFTER INSERT OR UPDATE OR DELETE ON journal_posting\n  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION validate_journal_entry();\n-- Migrations must REVOKE direct table writes and allow only post_journal() to\n-- insert both postings in one transaction; the trigger is a backstop.\n
 
 CREATE TABLE damage_claim (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -238,3 +235,23 @@ CREATE INDEX audit_subject_idx ON audit_event(subject_type,subject_id,occurred_a
 -- 6. Worker/service roles may bypass RLS only for named jobs, with dedicated
 --    credentials, least privilege, logging and routine policy tests.
 -- 7. Keep audit/ledger append-only using privileges/triggers and external backups.
+
+-- Cross-row ownership and state checks must be enforced in guarded transition
+-- functions that lock Unit and read related rows, not in client code alone.
+-- These functions enforce seller=unit.owner for owner_sale; the consignment
+-- agreement/operator role for consigned_sale; buyer on order=commitment buyer;
+-- claim inspections reference the same Unit; price currency consistency; and
+-- verification/custody policy for each listing kind. A physically inspected
+-- unit may remain in owner custody; an owned unit may be in warehouse custody.
+CREATE TABLE api_idempotency (
+  actor_id uuid NOT NULL REFERENCES app_user(id),
+  route text NOT NULL,
+  key text NOT NULL,
+  request_digest bytea NOT NULL,
+  response_status integer,
+  response_body jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(actor_id,route,key)
+);
+-- A reused key with a different request_digest yields 409; same request
+-- returns the stored response. Retain according to action-specific policy.
