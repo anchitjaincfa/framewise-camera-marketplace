@@ -26,8 +26,24 @@ function filter(options={}){
  const sort=options.sort||"featured"; if(sort==="price-asc")list.sort((a,b)=>a.price-b.price);if(sort==="price-desc")list.sort((a,b)=>b.price-a.price);if(sort==="name")list.sort((a,b)=>a.name.localeCompare(b.name));return list;
 }
 function recommend(options={}){
- const goal=String(options.goal||"hybrid").toLowerCase();const budget=Number(options.budget)||Infinity;const priority=String(options.priority||"").toLowerCase();const mount=options.mount||"";const experience=String(options.experience||"").toLowerCase();
- return catalog.filter(p=>p.category==="Camera"&&(!mount||p.mount===mount)).map(product=>{let score=50;const reasons=[];if(product.tags.includes(goal)){score+=25;reasons.push("Suited to "+goal+" work");}if(priority&&product.tags.includes(priority)){score+=12;reasons.push("Matches your "+priority+" priority");}if(product.price<=budget){score+=12;reasons.push("Within your $"+budget.toLocaleString()+" budget");}else {score-=Math.min(35,Math.round((product.price-budget)/100));reasons.push("Above your stated budget");}if(experience==="beginner"&&product.tags.includes("beginner")){score+=12;reasons.push("Approachable controls for a first kit");}if(product.condition==="Like New"){score+=2;reasons.push("Like New demo condition");}return {product,score:Math.max(0,Math.min(100,score)),reasons};}).sort((a,b)=>b.score-a.score||a.product.price-b.product.price);
+ const phrase=String(options.goal||"hybrid").toLowerCase();
+ const goal=/(wildlife|bird)/.test(phrase)?"wildlife":/(sport|action)/.test(phrase)?"sports":/(wedding|event)/.test(phrase)?"event":/(cinema|film|video|vlog|content)/.test(phrase)?"video":/(portrait|people|family)/.test(phrase)?"portrait":/(travel|street|vacation)/.test(phrase)?"travel":/(landscape|nature)/.test(phrase)?"landscape":/(beginner|first|learn)/.test(phrase)?"beginner":"hybrid";
+ const budget=Number(options.budget);const capped=Number.isFinite(budget)&&budget>0;
+ const priority=String(options.priority||"").toLowerCase();
+ const mount=String(options.mount||"").toLowerCase();
+ const experience=String(options.experience||"").toLowerCase();
+ return catalog.filter(p=>p.category==="Camera"&&(!mount||p.mount.toLowerCase()===mount)&&(!capped||p.price<=budget)).map(product=>{
+ let score=50;const reasons=[];
+ if(product.tags.includes(goal)){score+=25;reasons.push("Suited to "+goal+" work");}
+ if(capped){score+=10;reasons.push("Within your $"+budget.toLocaleString()+" budget");}
+ if(/portab|light|compact|travel/.test(priority)){const grams=Number(String(product.specs.weight).replace(/[^0-9]/g,""));const bonus=Math.max(0,Math.round((900-grams)/25));score+=bonus;reasons.push(product.specs.weight+" body for portability");}
+ else if(/image|resolution|detail|quality/.test(priority)){const mp=Number(String(product.specs.sensor).match(/[0-9.]+/)?.[0]||0);score+=Math.round(mp/2);reasons.push(product.specs.sensor+" for detail");}
+ else if(/value|budget|price|afford/.test(priority)){score+=Math.round((3500-product.price)/100);reasons.push("Lower sample price supports value");}
+ else if(/video|low.light|portrait|sports|travel|event/.test(priority)){const key=/low.light/.test(priority)?"low-light":priority.match(/video|portrait|sports|travel|event/)?.[0];if(product.tags.includes(key)){score+=12;reasons.push("Matches your "+key+" priority");}}
+ if(experience==="beginner"&&product.tags.includes("beginner")){score+=12;reasons.push("Approachable controls for a first kit");}
+ if(product.condition==="Like New"){score+=2;reasons.push("Like New demo condition");}
+ return {product,score:Math.max(0,Math.min(100,score)),reasons};
+ }).sort((a,b)=>b.score-a.score||a.product.price-b.product.price);
 }
 function compatibility(bodyId,lensId){const body=getProduct(bodyId),lens=getProduct(lensId);if(!body||!lens||body.category!=="Camera"||lens.category!=="Lens")return {compatible:false,reason:"Choose a camera body and a lens from the demo catalog."};const compatible=body.mount===lens.mount;return {compatible,reason:compatible?"Same "+body.mount+" mount. Check lens format and use case before purchase.":"Different mounts: "+body.mount+" body and "+lens.mount+" lens. An adapter may exist, but this demo does not verify adapters.",body,lens};}
 function compare(ids=[]){return [...new Set(ids)].slice(0,4).map(getProduct).filter(Boolean);}
