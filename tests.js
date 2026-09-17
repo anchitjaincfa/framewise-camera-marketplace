@@ -1,0 +1,27 @@
+// Run with: node tests.js
+const assert = require("node:assert/strict");
+const memory = new Map();
+global.window = {};
+global.sessionStorage = {getItem:key=>memory.get(key)||null,setItem:(key,value)=>memory.set(key,value)};
+require("./app.js");
+const F=window.Framewise;
+assert.equal(F.catalog.length,12);
+assert.equal(F.filter({category:"Lens"}).length,6);
+assert.equal(F.filter({maxPrice:0}).length,0);
+assert(F.filter({mount:"sony e"}).length>0);
+assert.equal(F.compatibility("sony-a7iv","sony-2470gm2").compatible,true);
+assert.equal(F.compatibility("sony-a7iv","canon-rf50").compatible,false);
+assert.equal(F.recommend({goal:"video",budget:2500})[0].product.category,"Camera");
+assert.equal(F.toggleSaved("sony-a7iv"),true);
+assert(F.savedIds().includes("sony-a7iv"));
+const future=new Date();future.setFullYear(future.getFullYear()+2);
+const start=[future.getFullYear(),String(future.getMonth()+1).padStart(2,"0"),String(future.getDate()).padStart(2,"0")].join("-");
+future.setDate(future.getDate()+2);
+const end=[future.getFullYear(),String(future.getMonth()+1).padStart(2,"0"),String(future.getDate()).padStart(2,"0")].join("-");
+assert(F.checkAvailability("sony-a7iv",start,end).available);
+const booked=F.reserveDemo("sony-a7iv",start,end);
+assert(booked.ok);
+assert.equal(F.checkAvailability("sony-a7iv",start,end).available,false);
+assert(F.cancelReservation(booked.record.reference));
+assert(F.checkAvailability("sony-a7iv",start,end).available);
+console.log("Framewise engine smoke tests passed");
